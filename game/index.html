@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ember Hollow — A Survival Game</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #101812; font-family: Georgia, serif; color: #f3e9c8; display: flex; flex-direction: column; align-items: center; min-height: 100vh; }
+  h1 { margin: 14px 0 4px; font-size: 28px; letter-spacing: 2px; }
+  p.sub { color: #b9c4a3; margin-bottom: 10px; font-size: 14px; }
+  #wrap { position: relative; width: 960px; max-width: 96vw; }
+  canvas { width: 100%; display: block; border: 3px solid #5a4632; border-radius: 10px; background: #2e5d33; }
+  #hud { display: flex; gap: 10px; margin: 10px 0; flex-wrap: wrap; }
+  .bar { flex: 1; min-width: 150px; background: #222; border: 1px solid #666; border-radius: 6px; padding: 6px 10px; font-size: 14px; }
+  .bar i { display: block; height: 10px; border-radius: 5px; margin-top: 4px; }
+  #healthFill { background: #e05252; width: 100%; }
+  #hungerFill { background: #f2a541; width: 100%; }
+  #inv { background: #222; border: 1px solid #666; border-radius: 6px; padding: 8px 12px; font-size: 15px; }
+  #msg { min-height: 22px; margin: 6px 0; color: #ffe08a; font-size: 15px; }
+  #help { font-size: 13px; color: #b9c4a3; line-height: 1.6; max-width: 960px; padding: 0 8px 20px; }
+  kbd { background: #333; border: 1px solid #777; border-radius: 4px; padding: 1px 6px; }
+</style>
+</head>
+<body>
+<h1>EMBER HOLLOW</h1>
+<p class="sub">Survive 3 days in the hollow. Gather by day. Build a fire. Beware the wolves at night.</p>
+<div id="wrap"><canvas id="game" width="960" height="600"></canvas></div>
+<div id="hud">
+  <div class="bar">❤️ Health <i id="healthFill"></i><span id="healthTxt">100</span></div>
+  <div class="bar">🍖 Hunger <i id="hungerFill"></i><span id="hungerTxt">100</span></div>
+  <div class="bar">☀️ <span id="dayTxt">Day 1 — Morning</span><br><span id="timeTxt"></span></div>
+  <div id="inv">🎒 Wood 0 &nbsp; 🪨 Stone 0 &nbsp; 🫐 Berries 0 &nbsp; 🔥 Fires 0</div>
+</div>
+<div id="msg">Walk to a tree, rock or berry bush and press E to gather.</div>
+<div id="help">
+  <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / arrows — move &nbsp; <kbd>E</kbd> — gather &nbsp; <kbd>B</kbd> — build campfire (5 wood + 3 stone) &nbsp; <kbd>Q</kbd> — eat a berry (+25 hunger) &nbsp; <kbd>Space</kbd> — swing axe at a wolf &nbsp; <kbd>R</kbd> — restart<br>
+  Wolves come out at night. A campfire keeps you warm, heals you slowly, and keeps wolves at a distance. Survive until the morning of Day 4 to win.
+</div>
+<script>
+const cv = document.getElementById('game'), ctx = cv.getContext('2d');
+const msgEl = document.getElementById('msg');
+let keys = {};
+let state = 'play'; // play | won | lost
+let player, resources, wolves, fires, particles;
+let day = 1, timeOfDay = 0.25, // 0..1, 0.25=morning
+    health = 100, hunger = 100, wood = 0, stone = 0, berries = 2;
+let swing = 0, msgTimer = 0;
+
+function reset() {
+  player = { x: 480, y: 300, r: 16, speed: 3.2, dir: 1 };
+  resources = [];
+  const kinds = [['tree', 14], ['rock', 8], ['bush', 10]];
+  for (const [kind, n] of kinds) for (let i = 0; i < n; i++)
+    resources.push({ kind, x: 50 + Math.random() * 860, y: 60 + Math.random() * 480, hp: 3 });
+  wolves = []; fires = []; particles = [];
+  day = 1; timeOfDay = 0.25; health = 100; hunger = 100; wood = 0; stone = 0; berries = 2;
+  state = 'play'; swing = 0;
+  setMsg('Walk to a tree, rock or berry bush and press E to gather.');
+}
+function setMsg(t) { msgEl.textContent = t; msgTimer = 240; }
+function isNight() { return timeOfDay > 0.72 || timeOfDay < 0.08; }
+function nearestResource() {
+  let best = null, bd = 70;
+  for (const r of resources) { const d = Math.hypot(r.x - player.x, r.y - player.y); if (d < bd) { bd = d; best = r; } }
+  return best;
+}
+function gather() {
+  const r = nearestResource(); if (!r) return;
+  r.hp--; burst(r.x, r.y, r.kind === 'tree' ? '#7a4a21' : r.kind === 'rock' ? '#999' : '#7b2d8b');
+  if (r.hp <= 0) {
+    if (r.kind === 'tree') { wood += 2; setMsg('Chopped wood! +2 wood.'); }
+    if (r.kind === 'rock') { stone += 2; setMsg('Mined stone! +2 stone.'); }
+    if (r.kind === 'bush') { berries += 3; setMsg('Picked berries! +3 berries. Press Q to eat.'); }
+    resources.splice(resources.indexOf(r), 1);
+  } else setMsg(r.kind === 'tree' ? 'Chop... keep going!' : r.kind === 'rock' ? 'Chip... keep going!' : 'Picking...');
+}
+function buildFire() {
+  if (wood >= 5 && stone >= 3) { wood -= 5; stone -= 3; fires.push({ x: player.x + 30, y: player.y + 20, t: 0 }); setMsg('Campfire built! It heals you and keeps wolves away.'); }
+  else setMsg('Need 5 wood + 3 stone to build a campfire. Press B when you have them.');
+}
+function burst(x, y, color) { for (let i = 0; i < 10; i++) particles.push({ x, y, vx: (Math.random() - .5) * 4, vy: (Math.random() - .5) * 4, life: 20, color }); }
+function spawnWolf() {
+  const edge = Math.random() < .5 ? 0 : 960;
+  wolves.push({ x: edge, y: 80 + Math.random() * 440, hp: 3, speed: 1.6 + Math.random() * .5 });
+}
+function update() {
+  if (state !== 'play') return;
+  // movement
+  let dx = (keys['d'] || keys['arrowright'] ? 1 : 0) - (keys['a'] || keys['arrowleft'] ? 1 : 0);
+  let dy = (keys['s'] || keys['arrowdown'] ? 1 : 0) - (keys['w'] || keys['arrowup'] ? 1 : 0);
+  if (dx || dy) { const n = Math.hypot(dx, dy); player.x += dx / n * player.speed; player.y += dy / n * player.speed; if (dx) player.dir = dx > 0 ? 1 : -1; }
+  player.x = Math.max(24, Math.min(936, player.x)); player.y = Math.max(24, Math.min(576, player.y));
+  // time: a full day lasts ~90 seconds
+  timeOfDay += 1 / (90 * 60);
+  if (timeOfDay >= 1) { timeOfDay = 0; day++; if (day > 3) { state = 'won'; return; } setMsg('Day ' + day + ' — you survived the night!'); }
+  if (isNight() && wolves.length < 2 + day && Math.random() < 0.006) spawnWolf();
+  hunger = Math.max(0, hunger - 0.012);
+  if (hunger <= 0) health = Math.max(0, health - 0.05);
+  // near fire: heal
+  const nearFire = fires.some(f => Math.hypot(f.x - player.x, f.y - player.y) < 110);
+  if (nearFire && health < 100) health = Math.min(100, health + 0.06);
+  // wolves
+  for (const w of wolves) {
+    const dFire = fires.length ? Math.min(...fires.map(f => Math.hypot(f.x - w.x, f.y - w.y))) : 999;
+    const d = Math.hypot(player.x - w.x, player.y - w.y);
+    if (dFire < 120) { w.x += (w.x - player.x) * 0.01; w.y += (w.y - player.y) * 0.01; continue; }
+    if (d > 28) { w.x += (player.x - w.x) / d * w.speed; w.y += (player.y - w.y) / d * w.speed; }
+    else if (Math.random() < 0.03) { health -= 6; setMsg('A wolf bit you! Swing your axe with Space, or stay near a fire.'); burst(player.x, player.y, '#e05252'); }
+    if (swing > 0 && d < 70) { w.hp -= 0.2; if (w.hp <= 0) { burst(w.x, w.y, '#888'); setMsg('Wolf driven off!'); } }
+  }
+  wolves = wolves.filter(w => w.hp > 0);
+  if (swing > 0) swing--;
+  if (msgTimer > 0) msgTimer--;
+  particles.forEach(p => { p.x += p.vx; p.y += p.vy; p.life--; });
+  particles = particles.filter(p => p.life > 0);
+  if (health <= 0) state = 'lost';
+}
+function draw() {
+  // sky / ground tint by time of day
+  const night = isNight();
+  const g = ctx.createLinearGradient(0, 0, 0, 600);
+  if (timeOfDay < 0.08 || timeOfDay > 0.85) { g.addColorStop(0, '#0d1a2e'); g.addColorStop(1, '#1c2f22'); }
+  else if (timeOfDay > 0.6) { g.addColorStop(0, '#e8965a'); g.addColorStop(1, '#7a5a3a'); }
+  else { g.addColorStop(0, '#7ec850'); g.addColorStop(1, '#2e5d33'); }
+  ctx.fillStyle = g; ctx.fillRect(0, 0, 960, 600);
+  // ground texture dots
+  ctx.fillStyle = 'rgba(0,0,0,0.12)';
+  for (let i = 0; i < 60; i++) { const x = (i * 137) % 960, y = (i * 89) % 600; ctx.fillRect(x, y, 4, 3); }
+  // resources
+  for (const r of resources) {
+    if (r.kind === 'tree') { ctx.fillStyle = '#5a3a1a'; ctx.fillRect(r.x - 4, r.y, 8, 22); ctx.fillStyle = '#2f7a2f'; ctx.beginPath(); ctx.arc(r.x, r.y - 6, 20, 0, 7); ctx.fill(); ctx.fillStyle = '#3f9a3f'; ctx.beginPath(); ctx.arc(r.x - 6, r.y - 12, 12, 0, 7); ctx.fill(); }
+    if (r.kind === 'rock') { ctx.fillStyle = '#8a8a8a'; ctx.beginPath(); ctx.arc(r.x, r.y, 16, 0, 7); ctx.fill(); ctx.fillStyle = '#b5b5b5'; ctx.beginPath(); ctx.arc(r.x - 4, r.y - 4, 8, 0, 7); ctx.fill(); }
+    if (r.kind === 'bush') { ctx.fillStyle = '#2f6a2f'; ctx.beginPath(); ctx.arc(r.x, r.y, 16, 0, 7); ctx.fill(); ctx.fillStyle = '#9b30b0'; for (let k = 0; k < 4; k++) { ctx.beginPath(); ctx.arc(r.x - 8 + k * 6, r.y - 4 + (k % 2) * 8, 4, 0, 7); ctx.fill(); } }
+  }
+  // campfires
+  for (const f of fires) {
+    f.t++;
+    ctx.fillStyle = '#777'; ctx.beginPath(); ctx.arc(f.x, f.y + 8, 18, 0, 7); ctx.fill();
+    ctx.fillStyle = '#ff9d2e'; ctx.beginPath(); ctx.arc(f.x, f.y, 12 + Math.sin(f.t / 6) * 3, 0, 7); ctx.fill();
+    ctx.fillStyle = '#ffe08a'; ctx.beginPath(); ctx.arc(f.x, f.y + 2, 6, 0, 7); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,157,46,0.35)'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(f.x, f.y, 110, 0, 7); ctx.stroke();
+  }
+  // wolves
+  for (const w of wolves) {
+    ctx.fillStyle = '#4a4a55'; ctx.beginPath(); ctx.ellipse(w.x, w.y, 22, 13, 0, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.arc(w.x + 18, w.y - 8, 9, 0, 7); ctx.fill();
+    ctx.fillStyle = '#ff2222'; ctx.beginPath(); ctx.arc(w.x + 21, w.y - 10, 2.5, 0, 7); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.font = '12px sans-serif'; ctx.fillText('🐺', w.x - 22, w.y - 20);
+  }
+  // player
+  ctx.fillStyle = '#222'; ctx.beginPath(); ctx.ellipse(player.x, player.y + 14, 16, 6, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = '#f2c14e'; ctx.beginPath(); ctx.arc(player.x, player.y, 16, 0, 7); ctx.fill();
+  ctx.fillStyle = '#333'; ctx.beginPath(); ctx.arc(player.x + player.dir * 6, player.y - 3, 3, 0, 7); ctx.fill();
+  ctx.fillStyle = '#8a5a2e'; ctx.fillRect(player.x - 12, player.y - 16, 24, 7);
+  if (swing > 0) { ctx.strokeStyle = '#ddd'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(player.x + player.dir * 14, player.y); ctx.lineTo(player.x + player.dir * 42, player.y - 18); ctx.stroke(); }
+  // night overlay
+  if (night) { ctx.fillStyle = 'rgba(5,10,40,0.35)'; ctx.fillRect(0, 0, 960, 600); }
+  // banner
+  if (state !== 'play') {
+    ctx.fillStyle = 'rgba(0,0,0,0.65)'; ctx.fillRect(0, 200, 960, 170);
+    ctx.fillStyle = '#ffe08a'; ctx.font = 'bold 44px Georgia'; ctx.textAlign = 'center';
+    ctx.fillText(state === 'won' ? 'YOU SURVIVED!' : 'YOU DID NOT SURVIVE', 480, 270);
+    ctx.font = '18px Georgia'; ctx.fillStyle = '#fff';
+    ctx.fillText(state === 'won' ? 'Three days in Ember Hollow — the fire kept burning.' : 'Press R to try again.', 480, 310);
+    ctx.textAlign = 'left';
+  }
+  // HUD
+  document.getElementById('healthFill').style.width = health + '%';
+  document.getElementById('hungerFill').style.width = hunger + '%';
+  document.getElementById('healthTxt').textContent = Math.round(health);
+  document.getElementById('hungerTxt').textContent = Math.round(hunger);
+  const phase = timeOfDay < 0.08 ? 'Night' : timeOfDay < 0.35 ? 'Morning' : timeOfDay < 0.6 ? 'Afternoon' : timeOfDay < 0.72 ? 'Dusk' : 'Night';
+  document.getElementById('dayTxt').textContent = 'Day ' + day + ' — ' + phase + (isNight() ? ' 🌙 wolves are out' : ' ☀️');
+  document.getElementById('timeTxt').textContent = 'Survive until Day 4 morning • ' + Math.round(timeOfDay * 24) + ':00';
+  document.getElementById('inv').innerHTML = '🎒 Wood ' + wood + ' &nbsp; 🪨 Stone ' + stone + ' &nbsp; 🫐 Berries ' + berries + ' &nbsp; 🔥 Fires ' + fires.length;
+}
+function loop() { update(); draw(); requestAnimationFrame(loop); }
+window.addEventListener('keydown', e => {
+  const k = e.key.toLowerCase(); keys[k] = true;
+  if (k === 'e') gather();
+  if (k === 'b') buildFire();
+  if (k === 'q' && berries > 0 && hunger < 100) { berries--; hunger = Math.min(100, hunger + 25); setMsg('Ate a berry. +25 hunger.'); }
+  if (k === ' ') { swing = 14; e.preventDefault(); }
+  if (k === 'r') reset();
+});
+window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+// demo helpers for screenshots: ?demo=night / ?demo=fire
+const q = new URLSearchParams(location.search);
+if (q.get('demo') === 'night') { timeOfDay = 0.85; }
+if (q.get('demo') === 'fire') { wood = 10; stone = 10; }
+reset();
+if (q.get('demo') === 'fire') { wood = 10; stone = 10; buildFire(); player.x = 420; player.y = 280; }
+if (q.get('demo') === 'night') { timeOfDay = 0.85; spawnWolf(); spawnWolf(); wolves[0].x = 620; wolves[0].y = 280; wolves[1].x = 300; wolves[1].y = 200; }
+loop();
+</script>
+</body>
+</html>
