@@ -8,7 +8,10 @@
 //      never the source in this repo — with a build id made from the source
 //      file's own sha256 (its first 12 hex digits), as an HTML comment and a
 //      <meta> tag. The stamp is invisible in play and only identifies which
-//      source the served game was built from. No wall-clock time anywhere,
+//      source the served game was built from. Before writing it, the served
+//      copy is made writable by its owner: the copy keeps the source file's
+//      read-only mode, and the grader runs as a user who does not own those
+//      files, so the write would otherwise fail. No wall-clock time anywhere,
 //      so two runs write byte-identical output.
 //   3. Writes output/dossier.json with the vendored make.fun library
 //      (vendor/makefun-game.ts), using the same caps the kit ships with, so
@@ -19,7 +22,7 @@
 // script injected into the game, no change to how the game plays, no
 // network, and no file access outside this repo and the output directory.
 
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -53,6 +56,11 @@ if (stamped.includes('</title>')) {
 } else {
   stamped = `${stamp}\n${stamped}`;
 }
+// The copy keeps the source file's mode, and the grader runs as a user
+// who does not own those files, so a read-only source copy would refuse
+// the write below. Make the served copy writable by its owner first —
+// only the served copy, never the source in this repo.
+chmodSync(servedHtmlPath, 0o644);
 writeFileSync(servedHtmlPath, stamped);
 console.log(`main.ts: stamped served game as ${buildId}`);
 
